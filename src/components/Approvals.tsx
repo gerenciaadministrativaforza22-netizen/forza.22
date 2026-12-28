@@ -81,8 +81,6 @@ export const Approvals: React.FC<ApprovalsProps> = ({
     observationsApproved: false
   });
 
-  const isChecklistComplete = Object.values(checklist).every(val => val === true);
-
   const [approvedPaymentId, setApprovedPaymentId] = React.useState<string | null>(null);
   const [isExporting, setIsExporting] = React.useState(false);
 
@@ -152,6 +150,19 @@ export const Approvals: React.FC<ApprovalsProps> = ({
   }, [payments, searchTerm, sortOption]);
 
   const selectedPayment = payments.find(p => p.id === selectedId);
+
+  const hasProposedDates = Boolean(selectedPayment?.proposedDueDate || selectedPayment?.proposedPaymentDate);
+  const hasProposedAmount = selectedPayment?.proposedAmount !== undefined && selectedPayment?.proposedAmount !== null;
+
+  const isChecklistComplete =
+    checklist.receiptValid &&
+    checklist.stampLegible &&
+    checklist.storeConceptMatch &&
+    checklist.datesApproved &&
+    checklist.amountsApproved &&
+    checklist.observationsApproved &&
+    (!hasProposedDates || checklist.proposedDatesApproved) &&
+    (!hasProposedAmount || checklist.proposedAmountApproved);
 
   React.useEffect(() => {
     setRejectionNote('');

@@ -26,9 +26,10 @@ async function startServer() {
   console.log(`🚀 [Server] Iniciando servidor Express... (${new Date().toISOString()})`);
   const app = express();
   const httpServer = createServer(app);
+  const allowedOrigin = process.env.CORS_ORIGIN || (process.env.NODE_ENV === 'production' ? false : true);
   const io = new Server(httpServer, {
     cors: {
-      origin: "*",
+      origin: allowedOrigin,
       methods: ["GET", "POST"]
     }
   });
@@ -57,13 +58,17 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
   app.use(cookieParser());
+  const isProduction = process.env.NODE_ENV === 'production';
+  if (isProduction && !process.env.SESSION_SECRET) {
+    console.warn('⚠️ [Server] SESSION_SECRET no está definido en producción.');
+  }
   app.use(session({
-    secret: process.env.SESSION_SECRET || 'fiscal-control-secret',
+    secret: process.env.SESSION_SECRET || 'fiscal-control-secret-dev',
     resave: false,
-    saveUninitialized: true,
+    saveUninitialized: false,
     cookie: { 
-      secure: true, 
-      sameSite: 'none',
+      secure: isProduction, 
+      sameSite: isProduction ? 'none' : 'lax',
       httpOnly: true 
     }
   }));

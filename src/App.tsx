@@ -1,26 +1,32 @@
 
-import React, { useState, useEffect } from 'react';
-import { PresidencyDashboard } from './components/PresidencyDashboard';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Sidebar } from './components/Sidebar';
-import { PaymentForm } from './components/PaymentForm';
-import { Approvals } from './components/Approvals';
-import { Reports } from './components/Reports';
-import { StoreStatus } from './components/StoreStatus';
-import { CalendarView } from './components/CalendarView';
-import { NotificationsView } from './components/NotificationsView';
-import { Login } from './components/Login'; 
-import { UserManagement } from './components/UserManagement';
-import { PayrollModule } from './components/PayrollModule';
-import { EvaluationModule } from './components/EvaluationModule';
-import { PredictiveDashboard } from './components/PredictiveDashboard';
+import { Login } from './components/Login';
 import { Dashboard } from './components/Dashboard';
-import { StoreManagement } from './components/StoreManagement';
-import { InvoicingModule } from './components/InvoicingModule';
-import { ChatCenter } from './components/ChatCenter';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { Topbar } from './components/ui/Topbar';
+import { ToastProvider } from './components/ui/ToastProvider';
+import { ModuleSkeleton } from './components/ui/ModuleSkeleton';
+import { CommandPalette } from './components/ui/CommandPalette';
+import { StoreFilterProvider } from './contexts/StoreFilterContext';
 import { Payment, PaymentStatus, Role, AuditLog, User, Category, PayrollEntry, Employee, BudgetEntry, SystemSettings, Store } from './types';
-import { X, RefreshCw, Loader2, Users, Menu, Building2, BellRing, DollarSign, Plus, AlertCircle, ChevronLeft, ChevronRight, Download } from 'lucide-react';
+import { X, RefreshCw, Loader2, BellRing, AlertCircle, ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+
+// Code splitting de módulos pesados
+const PresidencyDashboard = lazy(() => import('./components/PresidencyDashboard').then(m => ({ default: m.PresidencyDashboard })));
+const PaymentForm = lazy(() => import('./components/PaymentForm').then(m => ({ default: m.PaymentForm })));
+const Approvals = lazy(() => import('./components/Approvals').then(m => ({ default: m.Approvals })));
+const Reports = lazy(() => import('./components/Reports').then(m => ({ default: m.Reports })));
+const StoreStatus = lazy(() => import('./components/StoreStatus').then(m => ({ default: m.StoreStatus })));
+const CalendarView = lazy(() => import('./components/CalendarView').then(m => ({ default: m.CalendarView })));
+const NotificationsView = lazy(() => import('./components/NotificationsView').then(m => ({ default: m.NotificationsView })));
+const PayrollModule = lazy(() => import('./components/PayrollModule').then(m => ({ default: m.PayrollModule })));
+const EvaluationModule = lazy(() => import('./components/EvaluationModule').then(m => ({ default: m.EvaluationModule })));
+const PredictiveDashboard = lazy(() => import('./components/PredictiveDashboard').then(m => ({ default: m.PredictiveDashboard })));
+const InvoicingModule = lazy(() => import('./components/InvoicingModule').then(m => ({ default: m.InvoicingModule })));
+const ChatCenter = lazy(() => import('./components/ChatCenter').then(m => ({ default: m.ChatCenter })));
+const SettingsView = lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
 import { api } from './services/api';
 import { authService } from './services/auth';
 import { firestoreService } from './services/firestoreService';
@@ -54,8 +60,30 @@ function App({}: AppProps = {}) {
     return () => unsubscribe();
   }, []);
 
-  // --- APP STATE ---
-  const [currentView, setCurrentView] = useState('dashboard');
+  // --- APP STATE (sincronizado con URL hash para soportar F5 y Back/Forward) ---
+  const [currentView, setCurrentViewState] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const hashView = window.location.hash.replace(/^#\/?/, '').trim();
+      if (hashView) return hashView;
+    }
+    return 'dashboard';
+  });
+
+  const setCurrentView = (view: string) => {
+    setCurrentViewState(view);
+    if (typeof window !== 'undefined' && window.location.hash !== `#/${view}`) {
+      window.location.hash = `#/${view}`;
+    }
+  };
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      const hashView = window.location.hash.replace(/^#\/?/, '').trim();
+      if (hashView) setCurrentViewState(hashView);
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
 
   // --- MOBILE & PWA STATE ---
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -81,6 +109,18 @@ function App({}: AppProps = {}) {
   const [pushPermission, setPushPermission] = useState<NotificationPermission>('default');
   const [isSyncing, setIsSyncing] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
     const saved = localStorage.getItem('sidebar_collapsed');
     return saved === 'true';
@@ -745,20 +785,26 @@ function App({}: AppProps = {}) {
         const paymentId = paymentData.id || `PAG-${Math.floor(Math.random() * 10000)}`;
 
         if (paymentData.files && paymentData.files.length > 0) {
-            console.log(`📂 Procesando ${paymentData.files.length} archivos nuevos...`);
+            console.log(`📂 Subiendo ${paymentData.files.length} archivos nuevos a Firebase Storage...`);
             const newAttachments = await Promise.all(
                 paymentData.files.map(async (file: File, idx: number) => {
                     try {
-                        console.log(`Procesando archivo ${idx + 1}: ${file.name}...`);
-                        return await fileToBase64(file);
-                    } catch (e: any) {
-                        console.error(`❌ Error processing file ${idx + 1}:`, e);
-                        throw new Error(`Error en archivo ${file.name}: ${e.message}`);
+                        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+                        const storagePath = `payments/${paymentId}/${Date.now()}_${idx}_${safeName}`;
+                        return await firestoreService.uploadFile(file, storagePath);
+                    } catch (storageErr) {
+                        console.warn(`⚠️ Storage falló para ${file.name}, usando fallback Base64:`, storageErr);
+                        try {
+                            return await fileToBase64(file);
+                        } catch (e: any) {
+                            console.error(`❌ Error processing file ${idx + 1}:`, e);
+                            throw new Error(`Error en archivo ${file.name}: ${e.message}`);
+                        }
                     }
                 })
             );
             attachments = [...attachments, ...newAttachments];
-            console.log("✅ Archivos procesados.");
+            console.log("✅ Archivos procesados y enlazados.");
         }
 
         // Determine status based on attachments
@@ -1355,281 +1401,27 @@ function App({}: AppProps = {}) {
         return currentUser ? <ChatCenter currentUser={currentUser} /> : null;
       case 'settings':
         return (
-          <div className="p-6 lg:p-10 text-slate-900 dark:text-white animate-in fade-in space-y-8 pb-24 lg:pb-10">
-            <h1 className="text-2xl font-bold mb-4">Configuración del Sistema</h1>
-            
-            {/* Sección Mi Perfil */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl border border-slate-200 dark:border-slate-700">
-               <h3 className="font-bold mb-6 flex items-center gap-2 text-blue-500">
-                   <Users size={20} /> Mi Perfil de Usuario
-               </h3>
-               
-               <div className="flex flex-col md:flex-row gap-8 items-start">
-                  <div className="relative group">
-                    <div className="w-32 h-32 rounded-full bg-slate-100 dark:bg-slate-900 border-4 border-white dark:border-slate-800 shadow-xl overflow-hidden flex items-center justify-center text-4xl font-bold text-slate-400">
-                      {currentUser?.avatar ? (
-                        <img src={currentUser.avatar} alt="Avatar" className="w-full h-full object-cover" />
-                      ) : (
-                        currentUser?.name?.charAt(0).toUpperCase()
-                      )}
-                    </div>
-                    <label className="absolute bottom-0 right-0 p-2 bg-blue-600 hover:bg-blue-500 text-white rounded-full shadow-lg cursor-pointer transition-all hover:scale-110">
-                      <Plus size={20} />
-                      <input 
-                        type="file" 
-                        className="hidden" 
-                        accept="image/*"
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          if (file && currentUser) {
-                            setIsLoading(true);
-                            try {
-                              const base64 = await fileToBase64(file);
-                              const updatedUser = { ...currentUser, avatar: base64 };
-                              await firestoreService.updateUser(updatedUser);
-                              setCurrentUser(updatedUser);
-                              setNotification('✅ Avatar actualizado correctamente');
-                            } catch (err) {
-                              setNotification('❌ Error al actualizar avatar');
-                            } finally {
-                              setIsLoading(false);
-                              setTimeout(() => setNotification(null), 3000);
-                            }
-                          }
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-6 w-full">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">Nombre</label>
-                      <p className="text-lg font-bold">{currentUser?.name}</p>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">Correo</label>
-                      <p className="text-slate-600 dark:text-slate-400">{currentUser?.email}</p>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">Rol</label>
-                      <span className="inline-block px-3 py-1 bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 rounded-full text-xs font-bold border border-blue-200 dark:border-blue-800/50">
-                        {currentUser?.role}
-                      </span>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">Tiendas Asignadas</label>
-                      <p className="text-slate-600 dark:text-slate-400">
-                        {currentUser?.storeIds && currentUser.storeIds.length > 0 
-                          ? currentUser.storeIds.length === 1 
-                            ? stores.find(s => s.id === currentUser.storeIds![0])?.name 
-                            : `${currentUser.storeIds.length} Tiendas`
-                          : 'Acceso Global'}
-                      </p>
-                    </div>
-                  </div>
-               </div>
-            </div>
-
-            {/* Configuración Financiera */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl border border-slate-200 dark:border-slate-700">
-               <h3 className="font-bold mb-4 flex items-center gap-2 text-blue-400">
-                   <DollarSign size={20} /> Configuración Financiera
-               </h3>
-               <div className="max-w-xs">
-                   <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Tasa de Cambio ($ / Bs.)</label>
-                   <div className="flex gap-2">
-                       <div className="relative flex-1">
-                           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 font-bold">Bs.</span>
-                           <input 
-                               type="number" 
-                               step="0.01"
-                               value={exchangeRateInput}
-                               onChange={(e) => {
-                                   const val = Number(e.target.value);
-                                   setExchangeRateInput(val);
-                                   setExchangeRate(val);
-                                   localStorage.setItem('fiscal_exchange_rate', val.toString());
-                               }}
-                               className="w-full pl-10 pr-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-white outline-none focus:ring-2 focus:ring-blue-500"
-                           />
-                       </div>
-                       <button 
-                           onClick={async () => {
-                               setIsLoading(true);
-                               setNotification('🌐 Obteniendo tasa BCV...');
-                               try {
-                                   const response = await fetch('/api/exchange-rate');
-                                   const data = await response.json();
-                                   if (data.success && data.rate) {
-                                       setExchangeRateInput(data.rate);
-                                       setExchangeRate(data.rate);
-                                       localStorage.setItem('fiscal_exchange_rate', data.rate.toString());
-                                       
-                                       // Guardar automáticamente en Firestore
-                                       const currentSettings = await firestoreService.getSettings() || {
-                                           whatsappEnabled: false,
-                                           whatsappPhone: '',
-                                           whatsappGatewayUrl: '',
-                                           daysBeforeWarning: 5,
-                                           daysBeforeCritical: 2,
-                                           emailEnabled: false,
-                                           exchangeRate: 1
-                                       };
-                                       await firestoreService.saveSettings({ ...currentSettings, exchangeRate: data.rate });
-                                       await firestoreService.saveExchangeRate(data.rate);
-                                       
-                                       setNotification(`✅ Tasa BCV actualizada: Bs. ${data.rate} (${data.lastUpdate || 'Hoy'})`);
-                                   } else {
-                                       setNotification('❌ No se pudo obtener la tasa oficial');
-                                   }
-                               } catch (err) {
-                                   console.error('Error fetching exchange rate:', err);
-                                   setNotification('❌ Error de conexión al obtener tasa');
-                               } finally {
-                                   setIsLoading(false);
-                                   setTimeout(() => setNotification(null), 5000);
-                               }
-                           }}
-                           title="Obtener tasa oficial del BCV"
-                           className="bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 p-2 rounded-lg text-slate-600 dark:text-slate-300 transition-colors flex items-center justify-center"
-                       >
-                           <RefreshCw size={20} className={isLoading ? 'animate-spin' : ''} />
-                       </button>
-                       <button 
-                           onClick={async () => {
-                               setIsLoading(true);
-                               try {
-                                   const currentSettings = await firestoreService.getSettings() || {
-                                       whatsappEnabled: false,
-                                       whatsappPhone: '',
-                                       whatsappGatewayUrl: '',
-                                       daysBeforeWarning: 5,
-                                       daysBeforeCritical: 2,
-                                       emailEnabled: false,
-                                       exchangeRate: 1
-                                   };
-                                   await firestoreService.saveSettings({ ...currentSettings, exchangeRate: exchangeRateInput });
-                                   await firestoreService.saveExchangeRate(exchangeRateInput);
-                                   setExchangeRate(exchangeRateInput);
-                                   localStorage.setItem('fiscal_exchange_rate', exchangeRateInput.toString());
-                                   setNotification('✅ Tasa de cambio guardada y actualizada');
-                               } catch (e) {
-                                   setNotification('❌ Error actualizando tasa');
-                               } finally {
-                                   setIsLoading(false);
-                               }
-                           }}
-                           className="bg-blue-600 hover:bg-blue-500 px-4 py-2 rounded-lg text-sm font-bold transition-colors"
-                       >
-                           Actualizar
-                       </button>
-                   </div>
-                   <p className="text-[10px] text-slate-500 mt-2 italic">
-                       Esta tasa se utiliza para mostrar los montos equivalentes en Bolívares en todo el sistema.
-                   </p>
-               </div>
-            </div>
-
-            {/* Gestión de Tiendas (Solo Super Usuario y Presidencia) */}
-            {(currentUser?.role === Role.SUPER_ADMIN || currentUser?.role === Role.PRESIDENT) && (
-              <div className="bg-white dark:bg-slate-800 p-6 rounded-xl border border-slate-200 dark:border-slate-700">
-                <StoreManagement 
-                  stores={filteredStores}
-                  users={users}
-                  onAddStore={handleAddStore}
-                  onUpdateStore={handleUpdateStore}
-                  onDeleteStore={handleDeleteStore}
-                  currentUser={currentUser}
-                />
-              </div>
-            )}
-
-            {currentUser?.role === Role.SUPER_ADMIN && (
-               <div className="bg-indigo-900/40 border border-indigo-500/50 p-4 rounded-xl flex items-center gap-3">
-                  <div className="p-2 bg-indigo-500 rounded-lg text-white">
-                    <Users size={20} />
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-indigo-300">Modo Super Usuario Activo</h3>
-                    <p className="text-sm text-indigo-200/80">Tiene permisos totales para gestionar mantenimiento, usuarios y configuraciones avanzadas.</p>
-                  </div>
-               </div>
-            )}
-            
-            {(currentUser?.role === Role.ADMIN || currentUser?.role === Role.SUPER_ADMIN) && (
-              <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-6 border-b border-slate-700 bg-slate-800/50">
-                   <UserManagement currentUser={currentUser} stores={filteredStores} />
-                </div>
-              </div>
-            )}
-
-            {/* Configuración de Notificaciones */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl border border-slate-200 dark:border-slate-700">
-               <h3 className="font-bold mb-4 flex items-center gap-2 text-indigo-400">
-                   <BellRing size={20} /> Canales de Notificación
-               </h3>
-               <div className="space-y-4">
-                   <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700">
-                       <div>
-                           <h4 className="font-bold text-sm">Notificaciones por Correo</h4>
-                           <p className="text-xs text-slate-500">Activar envío de alertas y recibos vía Email (Resend)</p>
-                       </div>
-                       <label className="relative inline-flex items-center cursor-pointer">
-                           <input 
-                             type="checkbox" 
-                             className="sr-only peer"
-                             checked={settings?.emailEnabled || false}
-                             onChange={async (e) => {
-                                 const isChecked = e.target.checked;
-                                 if (settings) {
-                                     const updated = { ...settings, emailEnabled: isChecked };
-                                     setSettings(updated);
-                                     await firestoreService.saveSettings(updated);
-                                 }
-                             }} 
-                           />
-                           <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-blue-600"></div>
-                       </label>
-                   </div>
-
-                   <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700">
-                       <div>
-                           <h4 className="font-bold text-sm">Notificaciones por WhatsApp</h4>
-                           <p className="text-xs text-slate-500">Activar envío de alertas vía WhatsApp</p>
-                       </div>
-                       <label className="relative inline-flex items-center cursor-pointer">
-                           <input 
-                             type="checkbox" 
-                             className="sr-only peer"
-                             checked={settings?.whatsappEnabled || false}
-                             onChange={async (e) => {
-                                 const isChecked = e.target.checked;
-                                 if (settings) {
-                                     const updated = { ...settings, whatsappEnabled: isChecked };
-                                     setSettings(updated);
-                                     await firestoreService.saveSettings(updated);
-                                 }
-                             }} 
-                           />
-                           <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-green-300 dark:peer-focus:ring-green-800 rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-slate-600 peer-checked:bg-green-600"></div>
-                       </label>
-                   </div>
-               </div>
-            </div>
-
-            <div className="grid gap-6">
-                <div className="bg-white dark:bg-slate-800 p-6 rounded-xl border border-slate-200 dark:border-slate-700">
-                   <h3 className="font-bold mb-4 flex items-center gap-2"><BellRing size={20} /> Permisos Locales</h3>
-                   <div className="flex justify-between items-center">
-                      <span className="text-slate-700 dark:text-slate-300">Push Notifications: {pushPermission === 'granted' ? 'Activo' : 'Inactivo'}</span>
-                      {pushPermission !== 'granted' && (
-                        <button onClick={requestPermission} className="bg-blue-600 px-4 py-2 rounded-lg text-sm font-bold">Activar</button>
-                      )}
-                   </div>
-                </div>
-            </div>
-          </div>
+          <SettingsView
+            currentUser={currentUser}
+            setCurrentUser={setCurrentUser}
+            stores={stores}
+            filteredStores={filteredStores}
+            users={users}
+            settings={settings}
+            setSettings={setSettings}
+            exchangeRateInput={exchangeRateInput}
+            setExchangeRateInput={setExchangeRateInput}
+            setExchangeRate={setExchangeRate}
+            isLoading={isLoading}
+            setIsLoading={setIsLoading}
+            setNotification={setNotification}
+            pushPermission={pushPermission}
+            onRequestPushPermission={requestPermission}
+            onAddStore={handleAddStore}
+            onUpdateStore={handleUpdateStore}
+            onDeleteStore={handleDeleteStore}
+            fileToBase64={fileToBase64}
+          />
         );
       default:
         return <div className="p-10 text-white">Vista no encontrada.</div>;
@@ -1638,12 +1430,12 @@ function App({}: AppProps = {}) {
 
   useEffect(() => {
     if (!currentUser) return;
-    const allViews = ['payments', 'network', 'calendar', 'notifications', 'settings', 'approvals', 'reports', 'payroll', 'invoices', 'presidency', 'evaluation', 'predictive', 'chat'];
+    const allViews = ['dashboard', 'payments', 'network', 'calendar', 'notifications', 'settings', 'approvals', 'reports', 'payroll', 'invoices', 'presidency', 'evaluation', 'predictive', 'chat'];
     const allowedViews: Record<Role, string[]> = {
       [Role.SUPER_ADMIN]: allViews,
-      [Role.ADMIN]: ['payments', 'network', 'calendar', 'notifications', 'settings', 'payroll', 'invoices', 'reports', 'evaluation', 'chat'],
-      [Role.AUDITOR]: ['approvals', 'calendar', 'notifications', 'settings', 'evaluation', 'predictive', 'chat'],
-      [Role.PRESIDENT]: ['reports', 'network', 'notifications', 'settings', 'payroll', 'invoices', 'presidency', 'predictive', 'chat']
+      [Role.ADMIN]: ['dashboard', 'payments', 'network', 'calendar', 'notifications', 'settings', 'payroll', 'invoices', 'reports', 'evaluation', 'chat'],
+      [Role.AUDITOR]: ['dashboard', 'approvals', 'calendar', 'notifications', 'settings', 'evaluation', 'predictive', 'chat'],
+      [Role.PRESIDENT]: ['dashboard', 'reports', 'network', 'notifications', 'settings', 'payroll', 'invoices', 'presidency', 'predictive', 'chat']
     };
     if (!allowedViews[currentUser.role].includes(currentView)) {
       setCurrentView(getInitialView(currentUser.role));
@@ -1652,8 +1444,8 @@ function App({}: AppProps = {}) {
 
   if (!isAuthReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <Loader2 className="w-12 h-12 text-brand-500 animate-spin" />
+      <div className="min-h-screen flex items-center justify-center bg-[var(--surface-canvas)]">
+        <Loader2 className="w-10 h-10 text-brand-600 animate-spin" />
       </div>
     );
   }
@@ -1662,10 +1454,18 @@ function App({}: AppProps = {}) {
     return <Login onLoginSuccess={handleLogin} />;
   }
 
+  const pendingApprovalsCount = filteredPayments.filter(
+    p => p.status === PaymentStatus.PENDING || p.status === PaymentStatus.UPLOADED || p.status === PaymentStatus.OVERDUE
+  ).length;
+  const rejectedBadgeCount = filteredPayments.filter(p => p.status === PaymentStatus.REJECTED).length;
+  const overdueBadgeCount = filteredPayments.filter(p => p.status === PaymentStatus.OVERDUE).length;
+
   return (
     <ErrorBoundary>
+      <ToastProvider>
+      <StoreFilterProvider initialStoreId={currentUser?.storeIds && currentUser.storeIds.length === 1 ? currentUser.storeIds[0] : 'all'}>
       <ExchangeRateProvider exchangeRate={exchangeRate}>
-        <div className="flex bg-[#111827] dark:bg-slate-950 min-h-screen font-sans overflow-hidden">
+        <div className="flex bg-[var(--surface-canvas)] min-h-screen font-sans overflow-hidden">
           
           {/* Sidebar Responsive */}
           <Sidebar 
@@ -1681,14 +1481,19 @@ function App({}: AppProps = {}) {
             onInstallClick={handleInstallClick}
             isCollapsed={isSidebarCollapsed}
             onToggleCollapse={toggleSidebar}
+            badges={{
+              approvals: pendingApprovalsCount,
+              payments: rejectedBadgeCount,
+              notifications: overdueBadgeCount + rejectedBadgeCount,
+            }}
             onPaymentsClick={() => {
               setEditingPayment(null);
-              setIsFormOpen(false); // Asegurar que el modal esté cerrado ya que está embebido
+              setIsFormOpen(false);
             }}
           />
           
           {/* Contenedor Principal */}
-          <main className={`flex-1 relative transition-all duration-300 flex flex-col h-screen overflow-hidden ${isSidebarCollapsed ? 'lg:ml-20' : 'lg:ml-64'}`}>
+          <main className={`flex-1 relative transition-all duration-200 flex flex-col h-screen overflow-hidden ${isSidebarCollapsed ? 'lg:ml-[76px]' : 'lg:ml-64'}`}>
             
             {/* PWA Install Banner */}
             <AnimatePresence>
@@ -1697,30 +1502,25 @@ function App({}: AppProps = {}) {
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: 'auto', opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
-                  className="bg-blue-600 text-white overflow-hidden z-40 shrink-0"
+                  className="bg-brand-700 text-white overflow-hidden z-40 shrink-0"
                 >
-                  <div className="p-3 flex items-center justify-between max-w-7xl mx-auto w-full">
+                  <div className="px-4 py-2 flex items-center justify-between max-w-7xl mx-auto w-full">
                     <div className="flex items-center gap-3">
-                      <div className="bg-white/20 p-2 rounded-lg">
-                        <Download size={20} />
-                      </div>
-                      <div>
-                        <p className="text-sm font-bold">Instala Forza 22</p>
-                        <p className="text-[10px] opacity-80">Accede más rápido y recibe notificaciones en tiempo real.</p>
-                      </div>
+                      <Download size={16} />
+                      <p className="text-xs font-semibold">Instala Forza 22 para acceso rápido y notificaciones en tiempo real.</p>
                     </div>
                     <div className="flex items-center gap-2">
                       <button 
                         onClick={handleInstallClick}
-                        className="bg-white text-blue-600 px-4 py-1.5 rounded-lg text-xs font-bold hover:bg-blue-50 transition-colors"
+                        className="bg-white text-brand-800 px-3 py-1 rounded-lg text-xs font-bold hover:bg-brand-50 transition-colors cursor-pointer"
                       >
                         Instalar
                       </button>
                       <button 
                         onClick={handleDismissBanner}
-                        className="p-1.5 hover:bg-white/10 rounded-lg transition-colors"
+                        className="p-1 hover:bg-white/15 rounded-lg transition-colors cursor-pointer"
                       >
-                        <X size={18} />
+                        <X size={15} />
                       </button>
                     </div>
                   </div>
@@ -1730,58 +1530,42 @@ function App({}: AppProps = {}) {
 
             {/* Push Notification Permission Banner */}
             {pushPermission === 'default' && (
-              <div className="bg-indigo-600 text-white p-3 flex items-center justify-between animate-in slide-in-from-top duration-500 z-40 shrink-0 border-b border-indigo-500">
-                <div className="flex items-center gap-3">
-                  <div className="bg-white/20 p-2 rounded-lg">
-                    <BellRing size={20} />
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold">Activar Notificaciones</p>
-                    <p className="text-[10px] opacity-80">Recibe alertas sobre aprobaciones y pagos vencidos al instante.</p>
-                  </div>
+              <div className="bg-[var(--surface-muted)] border-b border-[var(--surface-border)] text-slate-700 dark:text-slate-200 px-4 py-2 flex items-center justify-between z-40 shrink-0">
+                <div className="flex items-center gap-2.5 text-xs">
+                  <BellRing size={14} className="text-brand-600 dark:text-brand-400" />
+                  <span className="font-medium">Activa las notificaciones push para recibir alertas sobre aprobaciones y vencimientos.</span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button 
-                    onClick={requestPermission}
-                    className="bg-white text-indigo-600 px-4 py-1.5 rounded-lg text-xs font-bold hover:bg-indigo-50 transition-colors"
-                  >
-                    Permitir
-                  </button>
-                </div>
+                <button 
+                  onClick={requestPermission}
+                  className="btn-primary !py-1 !px-3 text-xs shrink-0"
+                >
+                  Permitir
+                </button>
               </div>
             )}
 
-            {/* Header Móvil */}
-            <div className="lg:hidden h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between px-4 shrink-0 z-30">
-               <div className="flex items-center gap-3">
-                  <button 
-                    onClick={() => setIsMobileMenuOpen(true)}
-                    className="p-2 text-slate-600 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg active:scale-90 transition-all"
-                    aria-label="Abrir menú"
-                  >
-                      <Menu size={24} />
-                  </button>
-                  <span className="font-bold text-lg text-slate-900 dark:text-white">Forza 22</span>
-               </div>
-               <div className="w-8 h-8 rounded-full overflow-hidden bg-slate-100 dark:bg-white/10 border border-slate-200 dark:border-white/10">
-                   <img src={APP_LOGO_URL} alt="Logo" className="w-full h-full object-cover" />
-               </div>
-            </div>
-
-            {/* Loading Overlay */}
-            {isLoading && (
-                <div className="absolute top-20 right-4 lg:top-4 lg:right-4 z-50 bg-blue-600 text-white px-3 py-1 rounded-full text-xs font-bold flex items-center gap-2 shadow-lg animate-pulse">
-                    <RefreshCw size={12} className="animate-spin" />
-                    Procesando...
-                </div>
-            )}
+            {/* Topbar Unificado (Desktop + Móvil) */}
+            <Topbar
+              currentView={currentView}
+              onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
+              exchangeRate={exchangeRate}
+              alertCount={overdueBadgeCount + rejectedBadgeCount}
+              onOpenNotifications={() => setCurrentView('notifications')}
+              onNewPayment={() => {
+                setEditingPayment(null);
+                setCurrentView('payments');
+              }}
+              onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+              currentRole={currentUser?.role}
+              isLoading={isLoading}
+            />
 
             {/* Notificaciones Toast */}
             {notification && (
-              <div className="fixed top-20 right-6 lg:top-6 lg:right-6 z-[60] animate-in slide-in-from-right-10 fade-in duration-300">
-                 <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white px-6 py-4 rounded-xl shadow-2xl border-l-4 border-blue-500 border border-slate-200 dark:border-slate-800 flex items-center gap-4">
-                    <span className="font-medium">{notification}</span>
-                    <button onClick={() => setNotification(null)} className="text-slate-400 hover:text-white"><X size={18} /></button>
+              <div className="fixed top-16 right-4 lg:right-6 z-[60] animate-in slide-in-from-right-10 fade-in duration-200">
+                 <div className="surface-card border-l-4 border-l-brand-600 px-4 py-3 shadow-lg flex items-center gap-3">
+                    <span className="text-sm font-medium text-slate-800 dark:text-slate-100">{notification}</span>
+                    <button onClick={() => setNotification(null)} className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"><X size={16} /></button>
                  </div>
               </div>
             )}
@@ -1789,7 +1573,8 @@ function App({}: AppProps = {}) {
             {/* Modal Formulario */}
             {isFormOpen && currentView !== 'payments' && (
                <div className="fixed inset-0 z-[60] bg-slate-900/50 dark:bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200">
-                <div className="bg-white dark:bg-slate-900 w-full max-w-[1600px] h-[90vh] sm:h-auto sm:max-h-[90vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-2xl ring-1 ring-black/5">
+                <div className="surface-card w-full max-w-[1600px] h-[90vh] sm:h-auto sm:max-h-[90vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-2xl">
+                  <Suspense fallback={<ModuleSkeleton />}>
                       <PaymentForm 
                         initialData={editingPayment}
                         payments={filteredPayments}
@@ -1802,17 +1587,47 @@ function App({}: AppProps = {}) {
                         stores={filteredStores}
                         budgets={filteredBudgets}
                       />
+                  </Suspense>
                   </div>
                </div>
             )}
 
-            {/* Contenido Scrollable */}
+            {/* Contenido Scrollable con transición sutil entre vistas */}
             <div className="flex-1 overflow-y-auto custom-scrollbar relative">
-               {renderContent()}
+               <Suspense fallback={<ModuleSkeleton />}>
+                 <motion.div
+                   key={currentView}
+                   initial={{ opacity: 0, y: 4 }}
+                   animate={{ opacity: 1, y: 0 }}
+                   transition={{ duration: 0.16, ease: 'easeOut' }}
+                   className="min-h-full"
+                 >
+                   {renderContent()}
+                 </motion.div>
+               </Suspense>
             </div>
           </main>
+
+          <CommandPalette
+            isOpen={isCommandPaletteOpen}
+            onClose={() => setIsCommandPaletteOpen(false)}
+            currentRole={currentUser?.role || Role.ADMIN}
+            onNavigate={setCurrentView}
+            onNewPayment={() => {
+              setEditingPayment(null);
+              setCurrentView('payments');
+            }}
+            payments={filteredPayments}
+            stores={filteredStores}
+            onEditPayment={(payment) => {
+              setEditingPayment(payment);
+              setCurrentView('payments');
+            }}
+          />
         </div>
       </ExchangeRateProvider>
+      </StoreFilterProvider>
+      </ToastProvider>
     </ErrorBoundary>
   );
 }
